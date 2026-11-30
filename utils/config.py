@@ -188,8 +188,19 @@ class AccountConfig:
 
 def load_accounts_config() -> list[AccountConfig] | None:
 	"""从环境变量加载账号配置"""
-	accounts_str = os.getenv('ANYROUTER_ACCOUNTS')
+	accounts_str = os.getenv('ANYROUTER_ACCOUNTS_NEW') or os.getenv('ANYROUTER_ACCOUNTS')
 	if not accounts_str:
+		token = os.getenv('ANYROUTER_TOKEN')
+		if token:
+			print('[INFO] Loaded account from ANYROUTER_TOKEN environment variable')
+			return [
+				AccountConfig(
+					name=os.getenv('ANYROUTER_NAME', 'linuxdo_136678'),
+					provider='anyrouter',
+					api_user=os.getenv('ANYROUTER_USER', '136678'),
+					token=token,
+				)
+			]
 		print('ERROR: ANYROUTER_ACCOUNTS environment variable not found')
 		return None
 
@@ -221,9 +232,10 @@ def load_accounts_config() -> list[AccountConfig] | None:
 
 			has_cookies = 'cookies' in account_dict and account_dict['cookies']
 			has_login = account_dict.get('email') and account_dict.get('password')
+			has_token = bool(account_dict.get('token') or (isinstance(account_dict.get('cookies'), dict) and account_dict['cookies'].get('token')))
 
-			if not has_cookies and not has_login:
-				print(f'ERROR: Account {i + 1} must have either cookies or email+password')
+			if not has_cookies and not has_login and not has_token:
+				print(f'ERROR: Account {i + 1} must have either token, cookies, or email+password')
 				return None
 
 			if 'name' in account_dict and not account_dict['name']:
