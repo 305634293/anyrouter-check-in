@@ -277,30 +277,84 @@ async def prepare_cookies(account_name: str, provider_config, user_cookies: dict
 	return {**waf_cookies, **user_cookies}
 
 
+def fetch_check_in_status(client, account_name: str, provider_config, headers: dict) -> dict | None:
+	"""查询签到状态。返回包含 checked_in_today 等字段的字典，None 表示未配置或查询失败。"""
+	status_path = getattr(provider_config, 'check_in_status_path', None)
+	if not status_path:
+		return None
+
+	try:
+		month = datetime.now().strftime('%Y-%m')
+		resp = client.get(
+			f'{provider_config.domain}{status_path}',
+			headers=headers,
+			params={'month': month},
+			timeout=30,
+		)
+		if resp.status_code == 200:
+			payload = resp.json()
+			if payload.get('success'):
+				data = payload.get('data', {})
+				stats = data.get('stats', data)
+				return stats if isinstance(stats, dict) else None
+	except Exception as e:
+		print(f'[INFO] {account_name}: Check-in status query bypassed: {e}')
+	return None
+
+
 def execute_check_in(client, account_name: str, provider_config, headers: dict):
 	"""执行签到请求"""
-	print(f'[NETWORK] {account_name}: Executing check-in')
-
 	checkin_headers = headers.copy()
 	checkin_headers.update({'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'})
+
+	# 先查询今日签到状态，避免重复签到触发告警或异常
+	status = fetch_check_in_status(client, account_name, provider_config, checkin_headers)
+	if status and status.get('checked_in_today') is True:
+		total_checkins = status.get('total_checkins', status.get('checkin_count', ''))
+		info_str = f' (Total check-ins: {total_checkins})' if total_checkins != '' else ''
+		print(f'[SUCCESS] {account_name}: Already checked in today{info_str}, skipping check-in request')
+		return True
+
+	print(f'[NETWORK] {account_name}: Executing check-in')
 
 	sign_in_url = f'{provider_config.domain}{provider_config.sign_in_path}'
 	response = client.post(sign_in_url, headers=checkin_headers, timeout=30)
 
+	# 兼容性：如果新接口返回 404，回退尝试旧版 /api/user/sign_in
+	if response.status_code == 404 and provider_config.sign_in_path != '/api/user/sign_in':
+		fallback_url = f'{provider_config.domain}/api/user/sign_in'
+		print(f'[INFO] {account_name}: 404 on {provider_config.sign_in_path}, falling back to {fallback_url}')
+		response = client.post(fallback_url, headers=checkin_headers, timeout=30)
+
 	print(f'[RESPONSE] {account_name}: Response status code {response.status_code}')
 
-	if response.status_code == 200:
+	if response.status_code in (200, 400):
 		try:
 			result = response.json()
+			msg = result.get('msg', result.get('message', ''))
+			already_checked_keywords = [
+				'已经签到',
+				'已签到',
+				'重复签到',
+				'already checked',
+				'already signed',
+				'checked in today',
+				'once per day',
+			]
+
 			if result.get('ret') == 1 or result.get('code') == 0 or result.get('success'):
-				print(f'[SUCCESS] {account_name}: Check-in successful!')
+				data = result.get('data', {})
+				if isinstance(data, dict) and data.get('quota_awarded'):
+					quota_display = round(data['quota_awarded'] / 500000, 2)
+					print(f'[SUCCESS] {account_name}: Check-in successful! Awarded: ${quota_display}')
+				else:
+					print(f'[SUCCESS] {account_name}: Check-in successful! {msg}')
+				return True
+			elif any(keyword in str(msg).lower() for keyword in already_checked_keywords):
+				print(f'[SUCCESS] {account_name}: Already checked in today ({msg})')
 				return True
 			else:
-				error_msg = result.get('msg', result.get('message', 'Unknown error'))
-				already_checked_keywords = ['已经签到', '已签到', '重复签到', 'already checked', 'already signed']
-				if any(keyword in error_msg.lower() for keyword in already_checked_keywords):
-					print(f'[SUCCESS] {account_name}: Already checked in today')
-					return True
+				error_msg = msg or 'Unknown error'
 				print(f'[FAILED] {account_name}: Check-in failed - {error_msg}')
 				return False
 		except json.JSONDecodeError:
