@@ -260,7 +260,11 @@ async def prepare_cookies(account_name: str, provider_config, user_cookies: dict
 	"""准备请求所需的 cookies（可能包含 WAF cookies）"""
 	waf_cookies = {}
 
-	if provider_config.needs_waf_cookies():
+	# 若用户配置中已包含所需 WAF cookies，则直接使用，无需启动浏览器
+	missing_waf = [name for name in (provider_config.waf_cookie_names or []) if name not in user_cookies]
+
+	if provider_config.needs_waf_cookies() and missing_waf:
+		print(f'[INFO] {account_name}: Missing WAF cookies ({missing_waf}), starting browser...')
 		login_url = f'{provider_config.domain}{provider_config.login_path}'
 		waf_cookies = await get_waf_cookies_with_browser(
 			account_name,
@@ -272,7 +276,7 @@ async def prepare_cookies(account_name: str, provider_config, user_cookies: dict
 			print(f'[FAILED] {account_name}: Unable to get WAF cookies')
 			return None
 	else:
-		print(f'[INFO] {account_name}: Bypass WAF not required, using user cookies directly')
+		print(f'[INFO] {account_name}: WAF cookies already present or not required, using user cookies directly')
 
 	return {**waf_cookies, **user_cookies}
 
@@ -420,7 +424,11 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 	all_cookies = None
 	resolved_api_user: str | None = None
 	auth_method = None
-	if account.has_login_credentials():
+	if account.token:
+		user_cookies = parse_cookies(account.cookies)
+		all_cookies = await prepare_cookies(account_name, provider_config, user_cookies)
+		auth_method = 'bearer access token'
+	elif account.has_login_credentials():
 		print(f'[INFO] {account_name}: Attempting email/password login (priority)...')
 		assert account.email is not None and account.password is not None
 		login_result = await login_with_credentials(
@@ -471,7 +479,7 @@ def run_check_in_requests(
 ) -> tuple[bool, dict | None, dict | None]:
 	"""执行 HTTP 签到请求（同步，避免在 async 上下文中使用阻塞 httpx）。"""
 	try:
-		client_kwargs: dict = {'http2': True, 'timeout': 30.0}
+		client_kwargs: dict = {'http2': False, 'timeout': 30.0}
 		proxy_url = get_proxy_server(use_proxy=use_proxy)
 		if proxy_url:
 			client_kwargs['proxy'] = proxy_url
@@ -502,8 +510,12 @@ def run_check_in_requests(
 			if api_user:
 				headers[provider_config.api_user_key] = api_user
 
+			# Personal access token / Bearer token support
+			if account.token:
+				headers['Authorization'] = f'Bearer {account.token}'
+				print(f'[AUTH] {account_name}: Using permanent Bearer access token')
 			# NewAPI auth token support (auto-refresh Bearer token if new_api_refresh is present)
-			if client.cookies.get('new_api_refresh'):
+			elif client.cookies.get('new_api_refresh'):
 				try:
 					refresh_url = f'{provider_config.domain}/api/user/auth/refresh'
 					r_res = client.post(refresh_url, headers=headers)
@@ -527,6 +539,8 @@ def run_check_in_requests(
 			if provider_config.needs_manual_check_in():
 				success = execute_check_in(client, account_name, provider_config, headers)
 				user_info_after = get_user_info(client, headers, user_info_url)
+				if not user_info_after or not user_info_after.get('success'):
+					user_info_after = user_info_before
 				return success, user_info_before, user_info_after
 
 			user_info_after = get_user_info(client, headers, user_info_url)
