@@ -23,6 +23,7 @@ class ProviderConfig:
 	waf_cookie_names: List[str] | None = None
 	use_proxy: bool = False
 	persist_profile: bool = False
+	check_in_status_path: str | None = None
 
 	def __post_init__(self):
 		required_waf_cookies = set()
@@ -50,6 +51,7 @@ class ProviderConfig:
 		"""
 		default_use_proxy = defaults.use_proxy if defaults else False
 		default_persist_profile = defaults.persist_profile if defaults else False
+		default_check_in_status_path = defaults.check_in_status_path if defaults else None
 		return cls(
 			name=name,
 			domain=data['domain'],
@@ -61,6 +63,7 @@ class ProviderConfig:
 			waf_cookie_names=data.get('waf_cookie_names', defaults.waf_cookie_names if defaults else None),
 			use_proxy=data.get('use_proxy', default_use_proxy),
 			persist_profile=data.get('persist_profile', default_persist_profile),
+			check_in_status_path=data.get('check_in_status_path', default_check_in_status_path),
 		)
 
 	def needs_waf_cookies(self) -> bool:
@@ -86,7 +89,8 @@ class AppConfig:
 				name='anyrouter',
 				domain='https://anyrouter.top',
 				login_path='/login',
-				sign_in_path='/api/user/sign_in',
+				sign_in_path='/api/user/checkin',
+				check_in_status_path='/api/user/checkin',
 				user_info_path='/api/user/self',
 				api_user_key='new-api-user',
 				bypass_method='waf_cookies',
