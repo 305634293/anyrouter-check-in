@@ -502,6 +502,21 @@ def run_check_in_requests(
 			if api_user:
 				headers[provider_config.api_user_key] = api_user
 
+			# NewAPI auth token support (auto-refresh Bearer token if new_api_refresh is present)
+			if client.cookies.get('new_api_refresh'):
+				try:
+					refresh_url = f'{provider_config.domain}/api/user/auth/refresh'
+					r_res = client.post(refresh_url, headers=headers)
+					if r_res.status_code == 200:
+						r_json = r_res.json()
+						if r_json.get('success') and r_json.get('data', {}).get('access_token'):
+							token = r_json['data']['access_token']
+							headers['Authorization'] = f'Bearer {token}'
+							print(f'[AUTH] {account_name}: Acquired NewAPI Bearer access token')
+				except Exception as e:
+					if is_debug_enabled():
+						print(f'[DEBUG] {account_name}: NewAPI auth refresh error: {e}')
+
 			user_info_url = f'{provider_config.domain}{provider_config.user_info_path}'
 			user_info_before = get_user_info(client, headers, user_info_url)
 			if user_info_before and user_info_before.get('success'):
